@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8fa">
+  <title>PIO — Gallery Editor</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <main class="editor-page" id="editorPage">
+    <section class="editor-hero">
+      <a class="product-brand" href="/" aria-label="PIO Gallery Editor">
+
+        <span>Made by Pio</span>
+      </a>
+
+      <h1>Turn your Google Drive Folder into<br>a Beautiful Gallery</h1>
+      <p class="hero-subtitle">Paste Google Drive folder link for instant preview!</p>
+
+      <div class="drive-entry">
+        <span class="drive-icon" aria-hidden="true">
+          <span></span>
+        </span>
+        <input id="landingDriveUrl" type="url" placeholder="Paste Google Drive folder link to begin" autocomplete="url">
+        <button class="paste-button" id="pasteDriveUrl" type="button" title="Paste from clipboard" aria-label="Paste from clipboard">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5.5h6M9 3h6v5H9zM7 5H5.5A1.5 1.5 0 0 0 4 6.5v13A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5v-13A1.5 1.5 0 0 0 18.5 5H17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button class="open-folder" id="openLandingFolder" type="button" disabled aria-label="Open Drive folder">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+    </section>
+
+    <section class="gallery-section" aria-labelledby="gallerySectionTitle">
+      <div class="gallery-section-heading">
+        <h2 id="gallerySectionTitle">Recent galleries</h2>
+        <span class="gallery-count" id="galleryCount">Loading galleries…</span>
+      </div>
+      <div class="gallery-grid" id="galleryGrid"></div>
+      <p class="empty-state hidden" id="emptyState" role="status">No published galleries yet.</p>
+    </section>
+  </main>
+
+  <main class="gallery-editor hidden" id="galleryEditor">
+    <header class="editor-gallery-heading">
+      <label class="editor-title-wrap">
+        <input id="editorTitle" value="My Photo Gallery" aria-label="Gallery title">
+        <input id="editorAuthor" value="" placeholder="Add your name" aria-label="Gallery subtitle or creator">
+      </label>
+      <button id="exitEditor" class="editor-exit" type="button">Back</button>
+    </header>
+    <section class="editor-photo-wall" id="editorPhotoWall" aria-label="Gallery photo preview"></section>
+
+    <section class="design-panel" id="designPanel">
+      <nav class="design-tabs" aria-label="Gallery design settings">
+        <button class="design-tab active" data-tab="theme" type="button">Theme</button>
+        <button class="design-tab" data-tab="typography" type="button">Typography</button>
+        <button class="design-tab" data-tab="cover" type="button">Cover</button>
+        <button class="design-tab" data-tab="layout" type="button">Layout</button>
+      </nav>
+      <div id="designOptions" class="design-options"></div>
+      <div class="design-photo-picker hidden" id="coverPhotoPicker"></div>
+    </section>
+
+    <nav class="editor-toolbar" aria-label="Editor actions">
+      <button class="toolbar-icon" id="settingsButton" type="button">⚙ <span>Settings</span></button>
+      <button class="toolbar-icon" id="designButton" type="button">✣ <span>Design</span></button>
+      <button class="toolbar-icon" id="statsButton" type="button">◴ <span>Stats</span></button>
+      <button class="toolbar-action" id="saveDraft" type="button">Save</button>
+      <button class="toolbar-publish" id="publishGallery" type="button">Publish</button>
+      <button class="toolbar-avatar" id="profileButton" aria-label="Profile settings" type="button">P</button>
+    </nav>
+
+    <div class="editor-popover hidden" id="settingsPopover">
+      <nav class="settings-tabs" aria-label="Gallery settings sections">
+        <button class="settings-tab active" data-settings-tab="general" type="button">General</button>
+        <button class="settings-tab" data-settings-tab="downloads" type="button">Downloads</button>
+        <button class="settings-tab" data-settings-tab="likes" type="button">Likes</button>
+      </nav>
+      <section class="settings-section" data-settings-section="general">
+        <label>Title<input id="settingsTitle" value="My Photo Gallery"></label>
+        <label>Photographer / subtitle<input id="settingsAuthor" placeholder="Your name or studio"></label>
+        <label>Description<textarea id="settingsDescription" rows="2" placeholder="A short note for your visitors"></textarea></label>
+        <label>Password<input id="settingsPassword" type="password" placeholder="Optional"></label>
+        <label>Expires at<input id="settingsExpiry" type="date"></label>
+      </section>
+      <section class="settings-section hidden" data-settings-section="downloads">
+        <label class="setting-switch"><span><strong>Allow downloads</strong><small>Let visitors download photos from this gallery.</small></span><input id="allowDownloads" type="checkbox" checked></label>
+      </section>
+      <section class="settings-section hidden" data-settings-section="likes">
+        <label class="setting-switch"><span><strong>Allow likes</strong><small>Let visitors favorite photos with a heart.</small></span><input id="allowLikes" type="checkbox" checked></label>
+      </section>
+    </div>
+
+    <div class="editor-popover hidden" id="statsPopover">
+      <nav class="settings-tabs" aria-label="Gallery activity sections">
+        <button class="stats-tab active" data-stats-tab="visits" type="button">Visits</button>
+        <button class="stats-tab" data-stats-tab="downloads" type="button">Downloads</button>
+        <button class="stats-tab" data-stats-tab="likes" type="button">Likes</button>
+      </nav>
+      <div class="stats-content" id="statsContent">Publish the gallery to see visitor activity.</div>
+    </div>
+
+    <div class="publish-dialog hidden" id="publishDialog">
+      <div class="publish-card">
+        <button id="closePublish" class="close-publish" type="button" aria-label="Close">×</button>
+        <div class="eyebrow">GALLERY PUBLISHED</div>
+        <h2>Your gallery is ready to share</h2>
+        <p id="publishAccessText">Anyone with this link can view your gallery.</p>
+        <div class="share-link-row">
+          <input id="shareLink" type="text" readonly aria-label="Gallery link">
+          <button id="copyShareLink" type="button">Copy link</button>
+        </div>
+        <button id="openShareLink" class="toolbar-publish" type="button">Open gallery</button>
+      </div>
+    </div>
+  </main>
+
+  <div class="modal hidden" id="viewerModal">
+    <div class="viewer-card">
+      <button class="close" data-close="viewerModal" aria-label="Close">×</button>
+      <div id="galleryHero" class="gallery-hero"><div class="eyebrow">PHOTO COLLECTION</div><h2 id="viewerTitle"></h2><p id="viewerDescription"></p></div>
+      <div class="viewer-toolbar"><span id="galleryStats" class="muted"></span><button id="downloadAll" class="btn btn-outline">Download all ↓</button></div>
+      <div id="photoGrid" class="photo-grid"></div>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+  <script src="./app.js"></script>
+</body>
+</html>

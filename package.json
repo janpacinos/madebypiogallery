@@ -1,0 +1,16 @@
+{
+  "name": "pio-photo-galleries",
+  "version": "1.0.0",
+  "description": "A personal photo gallery and client delivery website",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "multer": "^1.4.5-lts.1",
+    "archiver": "^7.0.1",
+    "dotenv": "^16.4.7"
+  }
+}
