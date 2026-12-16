@@ -83,14 +83,26 @@ Google Drive API quotas, file sharing permissions, resource keys, and download r
 
 ## Deploying online
 
-The app writes gallery metadata to `data/galleries.json` and manually uploaded photos to `uploads/`. A server with persistent storage is required for this setup. Vercel's serverless filesystem is not persistent, so do not deploy this unchanged to Vercel for production photo storage.
+Vercel's filesystem is not persistent, so Vercel deployments use Supabase for gallery records. Local development continues to use `data/galleries.json`.
 
-For deployment:
-- Use a persistent Node.js host and persistent disk, or migrate gallery metadata to a database.
-- Add `GOOGLE_DRIVE_API_KEY` and `ADMIN_KEY` as server environment variables.
-- Never put the Google API key or admin key in browser JavaScript.
-- Restrict the API key to Google Drive API and the relevant application restrictions.
-- Do not commit `.env`, private images, or gallery data.
+### Deploy to Vercel with Supabase
+
+1. Create a Supabase project.
+2. In the Supabase SQL Editor, run [`supabase/schema.sql`](./supabase/schema.sql).
+3. In Vercel, open **Project Settings → Environment Variables** and add:
+   - `SUPABASE_URL` — the project URL from Supabase.
+   - `SUPABASE_SERVICE_ROLE_KEY` — the project service-role key. Keep it server-only; never use a `NEXT_PUBLIC_` prefix or put it in browser code.
+   - `GOOGLE_DRIVE_API_KEY` — the restricted Google Drive API key.
+   - `ADMIN_KEY` — a long, private value used for protected gallery actions.
+4. Redeploy after setting the variables.
+
+If Supabase is not configured, the site can still serve its homepage, but gallery API requests return a clear configuration error instead of crashing the Vercel function. Google Drive imports and published gallery data require the listed environment variables and the SQL schema.
+
+To transfer existing local galleries, add the same Supabase variables to your local `.env` after running the schema, then run `npm run migrate:galleries` before deploying. The importer skips gallery IDs that already exist in Supabase.
+
+Manual photo uploads to the local `uploads/` folder are only available when running locally; on Vercel, use Google Drive import. Drive-sourced photos remain in Drive and are not copied to Supabase Storage.
+
+Never commit `.env`, service-role keys, private images, or gallery data.
 
 ## GitHub
 
@@ -117,7 +129,7 @@ git push -u origin main
 - The gallery stores file IDs, names, and source references.
 - Anyone who can access the gallery may be able to view its photos; a gallery password adds an additional app-level gate.
 - A folder set to Anyone with the link is not private. Do not use this mode for confidential photos.
-- Back up `data/galleries.json` and `uploads/`.
+- Back up `data/galleries.json` and `uploads/` when using local storage. For Vercel, back up the Supabase project.
 
 
 ## Branded gallery builder

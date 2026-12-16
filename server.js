@@ -4,6 +4,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const archiver = require("archiver");
+const {createClient} = require("@supabase/supabase-js");
 require("dotenv").config();
 
 const app = express();
@@ -11,8 +12,12 @@ const PORT = process.env.PORT || 3000;
 const ROOT = __dirname;
 const DATA = path.join(ROOT, "data", "galleries.json");
 const UPLOADS = path.join(ROOT, "uploads");
+const IS_VERCEL = Boolean(process.env.VERCEL);
 const ADMIN_KEY = process.env.ADMIN_KEY || "change-this-admin-key";
 const GOOGLE_DRIVE_API_KEY = process.env.GOOGLE_DRIVE_API_KEY || "";
+const SUPABASE_URL = process.env.SUPABASE_URL || "";
+const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+let supabase = null;
 const DRIVE_API = "https://www.googleapis.com/drive/v3";
 const DRIVE_THUMBNAILS = new Map();
 function extractDriveFolderId(input) {
@@ -154,8 +159,10 @@ async function driveListFolder(folderId, folderResourceKey = "") {
 }
 
 
-for (const dir of [path.dirname(DATA), UPLOADS]) fs.mkdirSync(dir, {recursive:true});
-if (!fs.existsSync(DATA)) fs.writeFileSync(DATA, "[]");
+if (!IS_VERCEL) {
+  for (const dir of [path.dirname(DATA), UPLOADS]) fs.mkdirSync(dir, {recursive:true});
+  if (!fs.existsSync(DATA)) fs.writeFileSync(DATA, "[]");
+}
 app.use(express.json({limit:"2mb"}));
 app.use(express.static(path.join(ROOT,"public")));
 app.use("/uploads", express.static(UPLOADS));
@@ -167,8 +174,108 @@ const storage = multer.diskStorage({
 const upload = multer({storage, limits:{fileSize:30*1024*1024}, fileFilter:(_,f,cb)=>{
   cb(null, /^image\/(jpeg|png|webp|gif|heic|heif)$/.test(f.mimetype));
 }});
-const read = ()=>JSON.parse(fs.readFileSync(DATA,"utf8"));
-const write = data=>fs.writeFileSync(DATA,JSON.stringify(data,null,2));
+const readLocal = ()=>JSON.parse(fs.readFileSync(DATA,"utf8"));
+const writeLocal = data=>fs.writeFileSync(DATA,JSON.stringify(data,null,2));
+function storageUnavailable(message) {
+  const error = new Error(message);
+  error.status = 503;
+  return error;
+}
+function requireStorage() {
+  if (!supabase && SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) {
+    try {
+      supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {auth:{autoRefreshToken:false,persistSession:false}});
+    } catch (error) {
+      console.error("Supabase configuration is invalid:", error.message);
+      throw storageUnavailable("Supabase configuration is invalid.");
+    }
+  }
+  if (supabase) return;
+  if (IS_VERCEL || SUPABASE_URL || SUPABASE_SERVICE_ROLE_KEY) {
+    throw storageUnavailable("Supabase storage is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.");
+  }
+}
+function supabaseFailure(operation, error) {
+  console.error(`Supabase ${operation} failed:`, error.message);
+  return storageUnavailable("Gallery storage is unavailable. Check the Supabase table and function setup.");
+}
+async function listGalleries() {
+  requireStorage();
+  if (!supabase) return readLocal();
+  const {data,error} = await supabase.from("gallery_records").select("data").order("created_at", {ascending:false});
+  if (error) throw supabaseFailure("list", error);
+  return data.map(record => record.data);
+}
+async function getGallery(id) {
+  requireStorage();
+  if (!supabase) return readLocal().find(gallery => gallery.id === id) || null;
+  const {data,error} = await supabase.from("gallery_records").select("data").eq("id", id).maybeSingle();
+  if (error) throw supabaseFailure("read", error);
+  return data?.data || null;
+}
+async function saveGallery(gallery) {
+  requireStorage();
+  if (!supabase) {
+    const galleries = readLocal();
+    const index = galleries.findIndex(item => item.id === gallery.id);
+    if (index === -1) galleries.unshift(gallery);
+    else galleries[index] = gallery;
+    writeLocal(galleries);
+    return;
+  }
+  const {error} = await supabase.rpc("save_gallery", {
+    p_gallery_id:gallery.id,
+    p_created_at:gallery.createdAt,
+    p_data:gallery
+  });
+  if (error) throw supabaseFailure("save", error);
+}
+async function deleteGalleryRecord(id) {
+  requireStorage();
+  if (!supabase) {
+    writeLocal(readLocal().filter(gallery => gallery.id !== id));
+    return;
+  }
+  const {error} = await supabase.from("gallery_records").delete().eq("id", id);
+  if (error) throw supabaseFailure("delete", error);
+}
+async function incrementGalleryCounter(id, counter) {
+  if (!["views","downloads"].includes(counter)) throw new Error("Invalid gallery counter.");
+  requireStorage();
+  if (supabase) {
+    const {data,error} = await supabase.rpc("increment_gallery_counter", {
+      p_gallery_id:id,
+      p_counter:counter
+    });
+    if (error) throw supabaseFailure("counter update", error);
+    return data;
+  }
+  const gallery = await getGallery(id);
+  if (!gallery) return null;
+  gallery[counter] = (gallery[counter] || 0) + 1;
+  await saveGallery(gallery);
+  return gallery;
+}
+async function toggleGalleryLike(id, photoId) {
+  requireStorage();
+  if (supabase) {
+    const {data,error} = await supabase.rpc("toggle_gallery_like", {
+      p_gallery_id:id,
+      p_photo_id:photoId
+    });
+    if (error) throw supabaseFailure("like update", error);
+    return data;
+  }
+  const gallery = await getGallery(id);
+  if (!gallery) return null;
+  gallery.likes ||= [];
+  const liked = !gallery.likes.includes(photoId);
+  gallery.likes = liked
+    ? [...gallery.likes, photoId]
+    : gallery.likes.filter(id => id !== photoId);
+  await saveGallery(gallery);
+  return {gallery,liked,likes:gallery.likes.length};
+}
 const isExpired = g => {
   if (!g.expiresAt) return false;
   const expiry = /^\d{4}-\d{2}-\d{2}$/.test(g.expiresAt) ? new Date(`${g.expiresAt}T23:59:59`) : new Date(g.expiresAt);
@@ -253,7 +360,6 @@ app.post("/api/galleries/from-drive", async (req,res) => {
     const available = await driveListFolder(folderId, folderResourceKey);
     const selected = available.filter(p => photoIds.includes(p.id));
     if (selected.length !== photoIds.length) return res.status(400).json({error:"Some selected photos are no longer available in that folder. Preview it again and retry."});
-    const galleries = read();
     const g = {
       id: crypto.randomBytes(6).toString("hex"),
       title: title.trim(), author: String(author).trim(), description, passwordHash: hashGalleryPassword(password),
@@ -275,71 +381,96 @@ app.post("/api/galleries/from-drive", async (req,res) => {
     const coverPhoto = g.photos.find(p => p.id === coverPhotoId) || g.photos[0];
     g.coverPhotoId = coverPhoto?.id || "";
     g.cover = coverPhoto?.url || "";
-    galleries.unshift(g); write(galleries);
+    await saveGallery(g);
     res.json(g);
   } catch (err) {
     res.status(err.status || 400).json({error: err.message});
   }
 });
-app.get("/api/galleries",(req,res)=>{
-  const isAdmin = (req.headers["x-admin-key"] || req.query.key) === ADMIN_KEY;
-  const items=read().filter(g=>isAdmin || !isExpired(g)).map(g=>{
-    const coverPhoto=g.photos.find(p=>p.id===g.coverPhotoId) || g.photos[0];
-    const passwordProtected=!!(g.passwordHash||g.password);
-    return {
-      id:g.id,title:g.title,description:g.description,
-      cover:passwordProtected||!coverPhoto?null:`/api/gallery/${g.id}/photo/${encodeURIComponent(coverPhoto.id)}`,
-      coverFallback:!passwordProtected&&coverPhoto?.source==="google-drive"?galleryThumbnailProxyUrl(g.id, coverPhoto.id, "medium"):null,
-      coverFallbackFinal:!passwordProtected&&coverPhoto?.source==="google-drive"?galleryThumbnailProxyUrl(g.id, coverPhoto.id, "original"):null,
-      createdAt:g.createdAt,
-      count:g.photos.length,passwordProtected,expiresAt:g.expiresAt||null,
-      stats:cleanStats(g),theme:g.theme||"noir",layout:g.layout||"masonry",expired:isExpired(g)
-    };
-  });
-  res.json(items);
+app.get("/api/galleries",async(req,res)=>{
+  try {
+    const isAdmin = (req.headers["x-admin-key"] || req.query.key) === ADMIN_KEY;
+    const items=(await listGalleries()).filter(g=>isAdmin || !isExpired(g)).map(g=>{
+      const coverPhoto=g.photos.find(p=>p.id===g.coverPhotoId) || g.photos[0];
+      const passwordProtected=!!(g.passwordHash||g.password);
+      return {
+        id:g.id,title:g.title,description:g.description,
+        cover:passwordProtected||!coverPhoto?null:`/api/gallery/${g.id}/photo/${encodeURIComponent(coverPhoto.id)}`,
+        coverFallback:!passwordProtected&&coverPhoto?.source==="google-drive"?galleryThumbnailProxyUrl(g.id, coverPhoto.id, "medium"):null,
+        coverFallbackFinal:!passwordProtected&&coverPhoto?.source==="google-drive"?galleryThumbnailProxyUrl(g.id, coverPhoto.id, "original"):null,
+        createdAt:g.createdAt,
+        count:g.photos.length,passwordProtected,expiresAt:g.expiresAt||null,
+        stats:cleanStats(g),theme:g.theme||"noir",layout:g.layout||"masonry",expired:isExpired(g)
+      };
+    });
+    res.json(items);
+  } catch (err) {
+    res.status(err.status || 500).json({error:err.message});
+  }
 });
-app.get("/api/gallery/:id",(req,res)=>{
-  const galleries=read(),g=galleries.find(x=>x.id===req.params.id);
-  if(!g) return res.status(404).json({error:"Gallery not found"});
-  if(isExpired(g)) return res.status(410).json({error:"This gallery has expired."});
-  if(!verifyGalleryPassword(g, req.query.password)) return res.status(403).json({passwordRequired:true});
-  g.views=(g.views||0)+1; write(galleries);
-  const safePhotos = g.photos.map(p=>({...p,url:`/api/gallery/${g.id}/photo/${encodeURIComponent(p.id)}${g.passwordHash||g.password?`?password=${encodeURIComponent(req.query.password||"")}`:""}`}));
-  res.json({...g,photos:safePhotos,password:undefined,passwordHash:undefined,stats:cleanStats(g)});
+app.get("/api/gallery/:id",async(req,res)=>{
+  try {
+    const gallery=await getGallery(req.params.id);
+    if(!gallery) return res.status(404).json({error:"Gallery not found"});
+    if(isExpired(gallery)) return res.status(410).json({error:"This gallery has expired."});
+    if(!verifyGalleryPassword(gallery, req.query.password)) return res.status(403).json({passwordRequired:true});
+    const g=await incrementGalleryCounter(gallery.id,"views");
+    if(!g) return res.status(404).json({error:"Gallery not found"});
+    const safePhotos = g.photos.map(p=>({...p,url:`/api/gallery/${g.id}/photo/${encodeURIComponent(p.id)}${g.passwordHash||g.password?`?password=${encodeURIComponent(req.query.password||"")}`:""}`}));
+    res.json({...g,photos:safePhotos,password:undefined,passwordHash:undefined,stats:cleanStats(g)});
+  } catch (err) {
+    res.status(err.status || 500).json({error:err.message});
+  }
 });
-app.post("/api/galleries",admin,(req,res)=>{
-  const {title,description="",password="",theme="noir",layout="masonry",coverStyle="full-bleed",typeStyle="editorial",expiresAt=""}=req.body;
+app.post("/api/galleries",admin,async(req,res)=>{
+  const {title,description="",password="",theme="noir",layout="masonry",coverStyle="full-bleed",typeStyle="editorial",expiresAt=""}=req.body || {};
   if(!title?.trim()) return res.status(400).json({error:"Gallery title is required"});
-  const galleries=read();
   const g={id:crypto.randomBytes(6).toString("hex"),title:title.trim(),description,passwordHash:hashGalleryPassword(password),
     theme,layout,coverStyle,typeStyle,expiresAt:expiresAt||null,
     createdAt:new Date().toISOString(),photos:[],likes:[],views:0,downloads:0};
-  galleries.unshift(g); write(galleries); res.json(g);
+  try {
+    await saveGallery(g);
+    res.json(g);
+  } catch (err) {
+    res.status(err.status || 500).json({error:err.message});
+  }
 });
-app.post("/api/gallery/:id/photos",admin,upload.array("photos",100),(req,res)=>{
-  const galleries=read(),g=galleries.find(x=>x.id===req.params.id);
-  if(!g) return res.status(404).json({error:"Gallery not found"});
-  const added=(req.files||[]).map(f=>({id:crypto.randomBytes(6).toString("hex"),name:f.originalname,
-    file:f.filename,url:"/uploads/"+f.filename,uploadedAt:new Date().toISOString()}));
-  g.photos.push(...added); if(!g.cover && added[0]) {g.cover=added[0].url;g.coverPhotoId=added[0].id;}
-  write(galleries); res.json({photos:added});
+const uploadPhotos = upload.array("photos",100);
+app.post("/api/gallery/:id/photos",admin,(req,res,next)=>{
+  if (IS_VERCEL) return res.status(501).json({error:"Photo uploads are not supported on Vercel yet. Import photos from Google Drive instead."});
+  uploadPhotos(req,res,next);
+},async(req,res)=>{
+  try {
+    const g=await getGallery(req.params.id);
+    if(!g) return res.status(404).json({error:"Gallery not found"});
+    const added=(req.files||[]).map(f=>({id:crypto.randomBytes(6).toString("hex"),name:f.originalname,
+      file:f.filename,url:"/uploads/"+f.filename,uploadedAt:new Date().toISOString()}));
+    g.photos.push(...added); if(!g.cover && added[0]) {g.cover=added[0].url;g.coverPhotoId=added[0].id;}
+    await saveGallery(g);
+    res.json({photos:added});
+  } catch (err) {
+    res.status(err.status || 500).json({error:err.message});
+  }
 });
-app.post("/api/gallery/:id/like/:photoId",(req,res)=>{
-  const galleries=read(),g=galleries.find(x=>x.id===req.params.id);
-  if(!g) return res.status(404).json({error:"Gallery not found"});
-  if(isExpired(g)) return res.status(410).json({error:"This gallery has expired."});
-  if(g.allowLikes===false) return res.status(403).json({error:"Likes are disabled for this gallery."});
-  if(!verifyGalleryPassword(g, req.query.password)) return res.status(403).json({passwordRequired:true});
-  g.likes ||= [];
-  const exists=g.likes.includes(req.params.photoId);
-  g.likes=exists?g.likes.filter(x=>x!==req.params.photoId):[...g.likes,req.params.photoId];
-  write(galleries); res.json({liked:!exists,likes:g.likes.length});
+app.post("/api/gallery/:id/like/:photoId",async(req,res)=>{
+  try {
+    const g=await getGallery(req.params.id);
+    if(!g) return res.status(404).json({error:"Gallery not found"});
+    if(isExpired(g)) return res.status(410).json({error:"This gallery has expired."});
+    if(g.allowLikes===false) return res.status(403).json({error:"Likes are disabled for this gallery."});
+    if(!verifyGalleryPassword(g, req.query.password)) return res.status(403).json({passwordRequired:true});
+    const result=await toggleGalleryLike(g.id,req.params.photoId);
+    if(!result) return res.status(404).json({error:"Gallery not found"});
+    res.json({liked:result.liked,likes:result.likes});
+  } catch (err) {
+    res.status(err.status || 500).json({error:err.message});
+  }
 });
 
 
 app.get("/api/gallery/:id/photo/:photoId", async (req,res) => {
   try {
-    const g=read().find(x=>x.id===req.params.id);
+    const g=await getGallery(req.params.id);
     if(!g) return res.status(404).send("Gallery not found.");
     if(isExpired(g)) return res.status(410).send("This gallery has expired.");
     if(!verifyGalleryPassword(g, req.query.password)) return res.status(403).send("Password required.");
@@ -363,17 +494,17 @@ app.get("/api/gallery/:id/photo/:photoId", async (req,res) => {
       return await pipeWebStream(upstream.body, res);
     }
     return res.status(404).send("Photo source unavailable.");
-  } catch(err) { res.status(500).send(err.message); }
+  } catch(err) { res.status(err.status || 500).send(err.message); }
 });
 app.get("/api/gallery/:id/photo/:photoId/download", async (req,res) => {
   try {
-    const galleries=read(),g=galleries.find(x=>x.id===req.params.id);
+    const g=await getGallery(req.params.id);
     if(!g) return res.status(404).send("Gallery not found.");
     if(isExpired(g)) return res.status(410).send("This gallery has expired.");
     if(!verifyGalleryPassword(g, req.query.password)) return res.status(403).send("Password required.");
     const photo=g.photos.find(x=>x.id===req.params.photoId);
     if(!photo) return res.status(404).send("Photo not found.");
-    g.downloads=(g.downloads||0)+1;write(galleries);
+    if(!await incrementGalleryCounter(g.id,"downloads")) return res.status(404).send("Gallery not found.");
     if(photo.file) return res.download(path.join(UPLOADS,photo.file),photo.name);
     if(photo.fileId && GOOGLE_DRIVE_API_KEY) {
       const params=new URLSearchParams({key:GOOGLE_DRIVE_API_KEY,alt:"media",supportsAllDrives:"true"});
@@ -386,28 +517,45 @@ app.get("/api/gallery/:id/photo/:photoId/download", async (req,res) => {
       const {Readable}=require("stream"); return Readable.fromWeb(upstream.body).pipe(res);
     }
     return res.status(404).send("Photo source unavailable.");
-  } catch(err) { res.status(500).send(err.message); }
+  } catch(err) { res.status(err.status || 500).send(err.message); }
 });
-app.delete("/api/gallery/:id/photo/:photoId",admin,(req,res)=>{
-  const galleries=read(),g=galleries.find(x=>x.id===req.params.id);
-  if(!g) return res.status(404).json({error:"Gallery not found"});
-  const p=g.photos.find(x=>x.id===req.params.photoId);
-  if(p){try{fs.unlinkSync(path.join(UPLOADS,p.file))}catch{}}
-  g.photos=g.photos.filter(x=>x.id!==req.params.photoId); write(galleries); res.json({ok:true});
+app.delete("/api/gallery/:id/photo/:photoId",admin,async(req,res)=>{
+  try {
+    const g=await getGallery(req.params.id);
+    if(!g) return res.status(404).json({error:"Gallery not found"});
+    const p=g.photos.find(x=>x.id===req.params.photoId);
+    if(p?.file){try{fs.unlinkSync(path.join(UPLOADS,p.file))}catch{}}
+    g.photos=g.photos.filter(x=>x.id!==req.params.photoId);
+    await saveGallery(g);
+    res.json({ok:true});
+  } catch (err) {
+    res.status(err.status || 500).json({error:err.message});
+  }
 });
-app.delete("/api/gallery/:id",admin,(req,res)=>{
-  const galleries=read(),g=galleries.find(x=>x.id===req.params.id);
-  if(!g) return res.status(404).json({error:"Gallery not found"});
-  g.photos.forEach(p=>{if(p.file){try{fs.unlinkSync(path.join(UPLOADS,p.file))}catch{}}});
-  write(galleries.filter(x=>x.id!==g.id)); res.json({ok:true});
+app.delete("/api/gallery/:id",admin,async(req,res)=>{
+  try {
+    const g=await getGallery(req.params.id);
+    if(!g) return res.status(404).json({error:"Gallery not found"});
+    g.photos.forEach(p=>{if(p.file){try{fs.unlinkSync(path.join(UPLOADS,p.file))}catch{}}});
+    await deleteGalleryRecord(g.id);
+    res.json({ok:true});
+  } catch (err) {
+    res.status(err.status || 500).json({error:err.message});
+  }
 });
-app.get("/api/gallery/:id/download-all",(req,res)=>{
-  const g=read().find(x=>x.id===req.params.id);
-  if(!g) return res.status(404).end();
-  if(isExpired(g)) return res.status(410).send("This gallery has expired.");
-  if(g.allowDownloads===false) return res.status(403).send("Downloads are disabled for this gallery.");
-  if(!verifyGalleryPassword(g, req.query.password)) return res.status(403).send("Password required");
-  const all=read(),target=all.find(x=>x.id===req.params.id);target.downloads=(target.downloads||0)+1;write(all);
+app.get("/api/gallery/:id/download-all",async(req,res)=>{
+  let g;
+  try {
+    g=await getGallery(req.params.id);
+    if(!g) return res.status(404).end();
+    if(isExpired(g)) return res.status(410).send("This gallery has expired.");
+    if(g.allowDownloads===false) return res.status(403).send("Downloads are disabled for this gallery.");
+    if(!verifyGalleryPassword(g, req.query.password)) return res.status(403).send("Password required");
+    g=await incrementGalleryCounter(g.id,"downloads");
+    if(!g) return res.status(404).end();
+  } catch (err) {
+    return res.status(err.status || 500).send(err.message);
+  }
   res.attachment((g.title||"gallery").replace(/[^a-z0-9-_]/gi,"-")+".zip");
   const archive=archiver("zip",{zlib:{level:8}});
   archive.on("error",err=>res.status(500).end());

@@ -5,11 +5,13 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "migrate:galleries": "node scripts/migrate-local-galleries.js"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.0.0",
     "express": "^4.21.2",
-    "multer": "^1.4.5-lts.1",
+    "multer": "^2.0.2",
     "archiver": "^7.0.1",
     "dotenv": "^16.4.7"
   }
