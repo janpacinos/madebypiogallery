@@ -4,7 +4,6 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const archiver = require("archiver");
-const {createClient} = require("@supabase/supabase-js");
 require("dotenv").config();
 
 const app = express();
@@ -15,9 +14,6 @@ const UPLOADS = path.join(ROOT, "uploads");
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const ADMIN_KEY = process.env.ADMIN_KEY || "change-this-admin-key";
 const GOOGLE_DRIVE_API_KEY = process.env.GOOGLE_DRIVE_API_KEY || "";
-const SUPABASE_URL = process.env.SUPABASE_URL || "";
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
-let supabase = null;
 const DRIVE_API = "https://www.googleapis.com/drive/v3";
 const DRIVE_THUMBNAILS = new Map();
 function extractDriveFolderId(input) {
@@ -182,74 +178,33 @@ function storageUnavailable(message) {
   return error;
 }
 function requireStorage() {
-  if (!supabase && SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) {
-    try {
-      supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {auth:{autoRefreshToken:false,persistSession:false}});
-    } catch (error) {
-      console.error("Supabase configuration is invalid:", error.message);
-      throw storageUnavailable("Supabase configuration is invalid.");
-    }
+  if (IS_VERCEL) {
+    throw storageUnavailable("Hosted gallery storage is unavailable. Run this app on a persistent server or configure a persistent storage provider.");
   }
-  if (supabase) return;
-  if (IS_VERCEL || SUPABASE_URL || SUPABASE_SERVICE_ROLE_KEY) {
-    throw storageUnavailable("Supabase storage is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.");
-  }
-}
-function supabaseFailure(operation, error) {
-  console.error(`Supabase ${operation} failed:`, error.message);
-  return storageUnavailable("Gallery storage is unavailable. Check the Supabase table and function setup.");
 }
 async function listGalleries() {
   requireStorage();
-  if (!supabase) return readLocal();
-  const {data,error} = await supabase.from("gallery_records").select("data").order("created_at", {ascending:false});
-  if (error) throw supabaseFailure("list", error);
-  return data.map(record => record.data);
+  return readLocal();
 }
 async function getGallery(id) {
   requireStorage();
-  if (!supabase) return readLocal().find(gallery => gallery.id === id) || null;
-  const {data,error} = await supabase.from("gallery_records").select("data").eq("id", id).maybeSingle();
-  if (error) throw supabaseFailure("read", error);
-  return data?.data || null;
+  return readLocal().find(gallery => gallery.id === id) || null;
 }
 async function saveGallery(gallery) {
   requireStorage();
-  if (!supabase) {
-    const galleries = readLocal();
-    const index = galleries.findIndex(item => item.id === gallery.id);
-    if (index === -1) galleries.unshift(gallery);
-    else galleries[index] = gallery;
-    writeLocal(galleries);
-    return;
-  }
-  const {error} = await supabase.rpc("save_gallery", {
-    p_gallery_id:gallery.id,
-    p_created_at:gallery.createdAt,
-    p_data:gallery
-  });
-  if (error) throw supabaseFailure("save", error);
+  const galleries = readLocal();
+  const index = galleries.findIndex(item => item.id === gallery.id);
+  if (index === -1) galleries.unshift(gallery);
+  else galleries[index] = gallery;
+  writeLocal(galleries);
 }
 async function deleteGalleryRecord(id) {
   requireStorage();
-  if (!supabase) {
-    writeLocal(readLocal().filter(gallery => gallery.id !== id));
-    return;
-  }
-  const {error} = await supabase.from("gallery_records").delete().eq("id", id);
-  if (error) throw supabaseFailure("delete", error);
+  writeLocal(readLocal().filter(gallery => gallery.id !== id));
 }
 async function incrementGalleryCounter(id, counter) {
   if (!["views","downloads"].includes(counter)) throw new Error("Invalid gallery counter.");
   requireStorage();
-  if (supabase) {
-    const {data,error} = await supabase.rpc("increment_gallery_counter", {
-      p_gallery_id:id,
-      p_counter:counter
-    });
-    if (error) throw supabaseFailure("counter update", error);
-    return data;
-  }
   const gallery = await getGallery(id);
   if (!gallery) return null;
   gallery[counter] = (gallery[counter] || 0) + 1;
@@ -258,14 +213,6 @@ async function incrementGalleryCounter(id, counter) {
 }
 async function toggleGalleryLike(id, photoId) {
   requireStorage();
-  if (supabase) {
-    const {data,error} = await supabase.rpc("toggle_gallery_like", {
-      p_gallery_id:id,
-      p_photo_id:photoId
-    });
-    if (error) throw supabaseFailure("like update", error);
-    return data;
-  }
   const gallery = await getGallery(id);
   if (!gallery) return null;
   gallery.likes ||= [];
