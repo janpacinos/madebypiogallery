@@ -4,6 +4,8 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const archiver = require("archiver");
+const {BlobPreconditionFailedError,del,get,list,put} = require("@vercel/blob");
+require("dotenv").config({path:path.join(__dirname, ".env.local")});
 require("dotenv").config();
 
 const app = express();
@@ -14,6 +16,10 @@ const UPLOADS = path.join(ROOT, "uploads");
 const IS_VERCEL = Boolean(process.env.VERCEL);
 const ADMIN_KEY = process.env.ADMIN_KEY || "change-this-admin-key";
 const GOOGLE_DRIVE_API_KEY = process.env.GOOGLE_DRIVE_API_KEY || "";
+const BLOB_READ_WRITE_TOKEN = process.env.BLOB_READ_WRITE_TOKEN || "";
+const BLOB_STORE_ID = process.env.BLOB_STORE_ID || "";
+const VERCEL_OIDC_TOKEN = process.env.VERCEL_OIDC_TOKEN || "";
+const GALLERY_BLOB_PREFIX = "gallery-records/";
 const DRIVE_API = "https://www.googleapis.com/drive/v3";
 const DRIVE_THUMBNAILS = new Map();
 function extractDriveFolderId(input) {
@@ -177,21 +183,93 @@ function storageUnavailable(message) {
   error.status = 503;
   return error;
 }
-function requireStorage() {
+function useBlobStorage() {
+  const hasBlobAccess = Boolean(BLOB_READ_WRITE_TOKEN || (BLOB_STORE_ID && VERCEL_OIDC_TOKEN));
+  if (hasBlobAccess) return true;
   if (IS_VERCEL) {
-    throw storageUnavailable("Hosted gallery storage is unavailable. Run this app on a persistent server or configure a persistent storage provider.");
+    throw storageUnavailable("Private Vercel Blob storage is not connected. Create a private Blob store and connect it to this Vercel project.");
   }
+  if (BLOB_STORE_ID || VERCEL_OIDC_TOKEN) {
+    throw storageUnavailable("Vercel Blob authentication is incomplete. Connect the store or set BLOB_READ_WRITE_TOKEN.");
+  }
+  return false;
+}
+function galleryBlobPath(id) {
+  return `${GALLERY_BLOB_PREFIX}${Buffer.from(String(id)).toString("base64url")}.json`;
+}
+async function readBlobGallery(pathname) {
+  const result = await get(pathname, {access:"private",useCache:false});
+  if (!result || result.statusCode !== 200 || !result.stream) return null;
+  const gallery = JSON.parse(await new Response(result.stream).text());
+  return {gallery,etag:result.blob.etag};
+}
+async function listBlobGalleries() {
+  const galleries = [];
+  let cursor;
+  let hasMore = true;
+  while (hasMore) {
+    const page = await list({prefix:GALLERY_BLOB_PREFIX,cursor});
+    for (const blob of page.blobs) {
+      const record = await readBlobGallery(blob.pathname);
+      if (record) galleries.push(record.gallery);
+    }
+    hasMore = page.hasMore;
+    cursor = page.cursor;
+  }
+  return galleries;
+}
+async function updateBlobGallery(id, update) {
+  const pathname = galleryBlobPath(id);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const current = await readBlobGallery(pathname);
+    if (!current) return null;
+    const {gallery,result} = update(current.gallery);
+    try {
+      await put(pathname, JSON.stringify(gallery), {
+        access:"private",
+        contentType:"application/json",
+        ifMatch:current.etag
+      });
+      return {gallery,result};
+    } catch (error) {
+      if (!(error instanceof BlobPreconditionFailedError) || attempt === 4) throw error;
+    }
+  }
+  throw new Error("Gallery update could not be saved.");
 }
 async function listGalleries() {
-  requireStorage();
+  if (useBlobStorage()) return listBlobGalleries();
   return readLocal();
 }
 async function getGallery(id) {
-  requireStorage();
+  if (useBlobStorage()) return (await readBlobGallery(galleryBlobPath(id)))?.gallery || null;
   return readLocal().find(gallery => gallery.id === id) || null;
 }
 async function saveGallery(gallery) {
-  requireStorage();
+  if (useBlobStorage()) {
+    const pathname = galleryBlobPath(gallery.id);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const current = await readBlobGallery(pathname);
+      const data = current ? {
+        ...gallery,
+        views:current.gallery.views ?? gallery.views ?? 0,
+        downloads:current.gallery.downloads ?? gallery.downloads ?? 0,
+        likes:current.gallery.likes ?? gallery.likes ?? []
+      } : gallery;
+      try {
+        await put(pathname, JSON.stringify(data), {
+          access:"private",
+          contentType:"application/json",
+          allowOverwrite:true,
+          ...(current ? {ifMatch:current.etag} : {})
+        });
+        return;
+      } catch (error) {
+        if (!(error instanceof BlobPreconditionFailedError) || attempt === 4) throw error;
+      }
+    }
+    throw new Error("Gallery could not be saved.");
+  }
   const galleries = readLocal();
   const index = galleries.findIndex(item => item.id === gallery.id);
   if (index === -1) galleries.unshift(gallery);
@@ -199,12 +277,21 @@ async function saveGallery(gallery) {
   writeLocal(galleries);
 }
 async function deleteGalleryRecord(id) {
-  requireStorage();
+  if (useBlobStorage()) {
+    await del(galleryBlobPath(id));
+    return;
+  }
   writeLocal(readLocal().filter(gallery => gallery.id !== id));
 }
 async function incrementGalleryCounter(id, counter) {
   if (!["views","downloads"].includes(counter)) throw new Error("Invalid gallery counter.");
-  requireStorage();
+  if (useBlobStorage()) {
+    const update = await updateBlobGallery(id, gallery => {
+      gallery[counter] = (gallery[counter] || 0) + 1;
+      return {gallery,result:null};
+    });
+    return update?.gallery || null;
+  }
   const gallery = await getGallery(id);
   if (!gallery) return null;
   gallery[counter] = (gallery[counter] || 0) + 1;
@@ -212,7 +299,17 @@ async function incrementGalleryCounter(id, counter) {
   return gallery;
 }
 async function toggleGalleryLike(id, photoId) {
-  requireStorage();
+  if (useBlobStorage()) {
+    const update = await updateBlobGallery(id, gallery => {
+      gallery.likes ||= [];
+      const liked = !gallery.likes.includes(photoId);
+      gallery.likes = liked
+        ? [...gallery.likes, photoId]
+        : gallery.likes.filter(existingId => existingId !== photoId);
+      return {gallery,result:{liked,likes:gallery.likes.length}};
+    });
+    return update ? {...update.result,gallery:update.gallery} : null;
+  }
   const gallery = await getGallery(id);
   if (!gallery) return null;
   gallery.likes ||= [];

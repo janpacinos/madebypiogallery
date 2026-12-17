@@ -83,19 +83,20 @@ Google Drive API quotas, file sharing permissions, resource keys, and download r
 
 ## Deploying online
 
-Gallery records are stored in `data/galleries.json`. This storage is persistent on a local or persistent server, but not on serverless platforms such as Vercel.
+Gallery records use `data/galleries.json` during local development and a private Vercel Blob store in hosted deployments. No database is required.
 
-### Deploy with local JSON storage
+### Deploy with Vercel Blob
 
-Run the app on a persistent server and set:
-   - `GOOGLE_DRIVE_API_KEY` — the restricted Google Drive API key.
-   - `ADMIN_KEY` — a long, private value used for protected gallery actions.
+1. In Vercel, open your project’s **Storage** tab and create a **private Blob** store.
+2. Connect the store to this project and the environments you use. Vercel configures the access credentials automatically.
+3. Set `GOOGLE_DRIVE_API_KEY` (restricted to the Drive API) and a private `ADMIN_KEY` in Vercel’s Environment Variables.
+4. Redeploy. Gallery records are stored as private JSON files in Blob.
 
-Back up `data/galleries.json` and `uploads/`. Serverless deployments will serve the homepage, but gallery storage requests will return a clear unavailable-storage error.
+To copy existing local galleries, connect the Blob store to your local project, run `vercel env pull` to create `.env.local`, then run `npm run migrate:blob`. Existing gallery IDs already in Blob are left unchanged.
 
-Manual photo uploads to the local `uploads/` folder are only available when running locally. On a serverless deployment, use Google Drive import. Drive-sourced photos remain in Drive and are not copied elsewhere.
+Manual photo uploads to the local `uploads/` folder are only available when running locally. On Vercel, use Google Drive import. Drive-sourced photos remain in Drive and are not copied elsewhere.
 
-Never commit `.env`, service-role keys, private images, or gallery data.
+Never commit `.env`, `.env.local`, Blob tokens, private images, or gallery data.
 
 ## GitHub
 
@@ -122,7 +123,7 @@ git push -u origin main
 - The gallery stores file IDs, names, and source references.
 - Anyone who can access the gallery may be able to view its photos; a gallery password adds an additional app-level gate.
 - A folder set to Anyone with the link is not private. Do not use this mode for confidential photos.
-- Back up `data/galleries.json` and `uploads/` regularly. Local JSON storage is not shared or replicated across servers.
+- Back up `data/galleries.json` and `uploads/` when running locally, and back up your Vercel Blob store for hosted deployments.
 
 
 ## Branded gallery builder

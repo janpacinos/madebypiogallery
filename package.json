@@ -5,9 +5,11 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node --watch server.js"
+    "dev": "node --watch server.js",
+    "migrate:blob": "node scripts/migrate-local-galleries-to-blob.js"
   },
   "dependencies": {
+    "@vercel/blob": "2.4.0",
     "archiver": "^7.0.1",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
