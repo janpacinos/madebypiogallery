@@ -115,7 +115,10 @@ async function streamDriveThumbnail(photo, quality, res) {
 }
 async function driveListFolder(folderId, folderResourceKey = "") {
   if (!GOOGLE_DRIVE_API_KEY) {
-    const err = new Error("Google Drive is not configured. Add GOOGLE_DRIVE_API_KEY to your .env file.");
+    const message = IS_VERCEL
+      ? "Google Drive is not configured. Add GOOGLE_DRIVE_API_KEY to this Vercel project's Environment Variables, then redeploy."
+      : "Google Drive is not configured. Add GOOGLE_DRIVE_API_KEY to your .env file.";
+    const err = new Error(message);
     err.status = 503; throw err;
   }
   const all = [];
